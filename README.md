@@ -1,59 +1,77 @@
 # cli-contract-check
 
-用一条命令校验一份已捕获的 CLI 输出。为某类失败指定唯一的错误码及允许的退出码，就能发现其他调用对同类失败返回了不同的错误码。适用于为 agent 工具及 MCP 命令行入口编写回归检查。
+Check a CLI's JSON output, error codes, and exit codes against an explicit contract. Python 3.9+, standard library only.
 
-## 快速运行
-
-在项目根目录运行。需要 Python 3.9 或更新版本，使用标准库。
+## 30-second quick start
 
 ```bash
+curl -fsSL https://github.com/emptygpt/cli-contract-check/archive/refs/tags/v0.2.0.tar.gz | tar -xz
+cd cli-contract-check-0.2.0
+python3 -B cli_contract_check.py --contract examples/mixed-contract.json --run -- python3 examples/mixed_cli.py
+```
+
+The example command writes a log line followed by a JSON error to stderr and exits `2`. The checker returns `status: pass` and exits `0`: an application failure can satisfy its contract.
+
+To check a previously captured output:
+
+```bash
+python3 -B cli_contract_check.py --capture examples/mixed-stderr.json --contract examples/mixed-contract.json
 python3 -B cli_contract_check.py --capture examples/fail-code.json --contract examples/contract.json
 ```
 
-检查器退出 `1`，并在报告里返回 `ERROR_CODE_UNKNOWN`。在这组合成样例中，契约允许参数错误返回 `INVALID_ARGUMENT`，而样例返回了 `VALIDATION_ERROR`。同一契约下，[基准失败样例](examples/pass-failure.json) 通过检查。
+The second command exits `1` with `ERROR_CODE_UNKNOWN`: the fixture reports `VALIDATION_ERROR` where the contract requires `INVALID_ARGUMENT`.
 
-## 真实 CLI 样例
+## Contract and capture format
 
-两个样例来自 `xy-fleet task show` 的只读调用。成功样例保留响应外层结构，用示例 ID 替换实际 ID，省略任务详情。失败样例来自查询不存在的 `sample-missing`，保留 `no_task` 错误码及对应消息，省略提示字段。两份样例保留应用退出码与输出流，复跑只需要本仓库和 Python。
+A capture is a JSON object containing exactly `stdout` (string), `stderr` (string), and `returncode` (integer). See [a success](examples/pass-success.json) and [an application failure](examples/pass-failure.json).
+
+Start with [the example contract](examples/contract.json). Contract `version` remains `1`.
+
+* `success.returncodes` selects success mode; all other application exit codes select failure mode.
+* `json_stream`: `stdout` or `stderr`.
+* `json_select` (optional): `whole` (default, compatible with v0.1.0) parses the entire stream. `last_line` parses only its last nonblank LF-delimited line, allowing preceding logs and trailing blank lines. CRLF is supported. It does not search backwards for valid JSON or accept a trailing log after JSON. Pretty-printed multiline JSON needs `whole`.
+* `other_stream`: `empty`, `nonempty`, or `allow`. Selection does not change this policy.
+* `required`: JSON Pointers that must exist. Presence includes null; this is not a JSON Schema validator.
+* Failure rules also specify `code_pointer` and `code_exit_map`, mapping nonempty string codes to allowed application exit codes.
+
+JSON parsing rejects duplicate keys, nonfinite numbers, and malformed JSON. Unknown contract fields are rejected. Failure categories and business meaning are defined by the caller.
+
+## Execute a command directly
+
+```bash
+python3 -B cli_contract_check.py --contract contract.json --timeout 5 --run -- command arg1 arg2
+```
+
+Options precede `--`; everything after it is the command's argument list. No shell is used. stdin is closed. The contract is validated before starting the command. Default timeout: 10 seconds. Each captured stream is limited to 1 MiB; streams must be UTF-8. Timeout, startup errors, invalid output encoding, or an exceeded limit return checker exit `2`. Run only commands you intend to execute. On POSIX the command runs in its own process group; remaining processes in that group are stopped when collection ends. Windows stops the direct child only.
+
+`--capture` and `--run` are mutually exclusive. Capture mode never executes captured text, resolves includes, or discovers files. Explicit JSON input files must be regular UTF-8 files, not symlinks or stdin, at most 1 MiB each. Run mode uses temporary output files; the size check is polled, so a fast writer can briefly exceed the cap before being stopped.
+
+## Report
+
+One JSON report is printed to stdout, including for argument errors and `--help`. Captured command output is not forwarded.
+
+| Checker exit | Meaning |
+| --- | --- |
+| `0` | Contract satisfied, including an expected application failure. |
+| `1` | Contract violation: invalid JSON, missing field, unknown code, incorrect exit, or stream policy violation. |
+| `2` | Invalid arguments, input, or command collection failure. |
+
+## Existing CLI captures
 
 ```bash
 python3 -B cli_contract_check.py --capture examples/xy-fleet-success.json --contract examples/xy-fleet-contract.json
 python3 -B cli_contract_check.py --capture examples/xy-fleet-failure.json --contract examples/xy-fleet-contract.json
 ```
 
-两条命令都返回 `status: pass`，检查器退出 `0`。成功调用在 stdout 返回 JSON，应用退出 `0`。查无任务时也在 stdout 返回 JSON，应用退出 `1`，符合 `no_task → 1` 的约定。两次调用的 stderr 均为空。
+These read-only CLI captures preserve output streams and exit codes. Task details were omitted and IDs replaced with sample values. Both pass. The failure uses JSON on stdout, code `no_task`, application exit `1`.
 
-## 输入与报告
-
-捕获文件需要调用方保存两条流和应用退出码。`stdout`、`stderr` 是字符串，`returncode` 是整数。下面是一份合法的捕获文件。
-
-```json
-{
-  "stdout": "",
-  "stderr": "{\"error\":{\"code\":\"INVALID_ARGUMENT\",\"message\":\"bad input\"}}",
-  "returncode": 2
-}
-```
-
-从 [合成契约](examples/contract.json) 或 [真实样例契约](examples/xy-fleet-contract.json) 改起。`version` 为 `1`。`success.returncodes` 决定哪些应用退出码走成功规则，其余走失败规则。每条规则用 `json_stream` 指定承载 JSON 的流，用 `other_stream` 指定另一条流的约束（`empty`、`nonempty` 或 `allow`），用 `required` 列出必填的 JSON Pointer。失败规则另用 `code_pointer` 定位字符串错误码，以 `code_exit_map` 指定每个错误码允许的退出码。为同类错误指定一个代码，并逐一检查相关捕获文件。
-
-检查器向 stdout 输出一行 JSON，`violations` 列出违规项。`--help` 同样返回 JSON。
-
-| 检查器退出码 | 含义 |
-| --- | --- |
-| `0` | 契约满足，包括符合约定的应用失败。 |
-| `1` | 发现契约违规，例如 JSON 无效、缺少字段、未知错误码或退出码不符。 |
-| `2` | 参数、文件或输入结构无效。 |
-
-检查器离线读取两个显式给出的 UTF-8 普通文件，每个文件最多 1 MiB。每条指定流须包含一个完整的 JSON 值。字段检查仅验证是否存在，业务语义和失败类别由调用方确定。工具把捕获的输出当作数据处理。
-
-## 测试
+## Tests
 
 ```bash
 python3 -B demo.py
 python3 -B -m unittest -v
 ```
 
-八组合成样例覆盖三种检查器退出码，单测也覆盖流内日志、错误码变化及输入校验。问题背景见 [MCP Inspector #3138](https://github.com/modelcontextprotocol/inspector/issues/3138)。
+The mixed-stderr selection follows the last-line error-envelope convention discussed in [MCP Inspector #3138](https://github.com/modelcontextprotocol/inspector/issues/3138). Capture streams and status together, as test frameworks do with [subprocess captures](https://docs.pytest.org/en/stable/how-to/capture-stdout-stderr.html). Unlike a general [jq stream filter](https://jqlang.org/manual/), this tool applies a caller-specified code/exit contract.
 
-MIT 许可证见 [LICENSE](LICENSE)。
+[MIT License](LICENSE).

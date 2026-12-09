@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate two explicitly supplied local JSON files; never execute captured data."""
+"""Validate explicit captures or explicitly requested commands; captured data stays inert."""
 
 import argparse
 import json
@@ -7,6 +7,10 @@ import math
 import os
 import re
 import stat
+import signal
+import subprocess
+import tempfile
+import time
 import sys
 from pathlib import Path
 
@@ -157,7 +161,9 @@ def validate_contract(contract):
     for mode in ("success", "failure"):
         extra = {"returncodes"} if mode == "success" else {"code_pointer", "code_exit_map"}
         rule = contract[mode]
-        exact_keys(rule, common | extra, "contract", mode)
+        exact_keys(rule, common | extra | ({"json_select"} if type(rule) is dict and "json_select" in rule else set()), "contract", mode)
+        if type(rule.get("json_select", "whole")) is not str or rule.get("json_select", "whole") not in {"whole", "last_line"}:
+            raise InputError("contract", f"{mode}.json_select must be whole or last_line")
         if type(rule["json_stream"]) is not str or rule["json_stream"] not in STREAMS:
             raise InputError("contract", f"{mode}.json_stream must be stdout or stderr")
         if type(rule["other_stream"]) is not str or rule["other_stream"] not in OTHER_STREAM_POLICIES:
@@ -211,7 +217,10 @@ def check(capture, contract):
     elif policy == "nonempty" and capture[other] == "":
         violations.append({"kind": "STREAM_EMPTY", "stream": other})
     try:
-        document = parse_json(capture[stream])
+        selected = capture[stream]
+        if rule.get("json_select", "whole") == "last_line":
+            selected = next((line for line in reversed(selected.split("\n")) if line.strip()), "")
+        document = parse_json(selected)
     except InvalidJSON as exc:
         violations.append({"kind": "JSON_INVALID", "stream": stream, "message": str(exc)})
     else:
@@ -240,6 +249,47 @@ def check(capture, contract):
     return result("violation" if violations else "pass", 1 if violations else 0, mode, returncode, violations)
 
 
+def run_capture(command, timeout):
+    """Run an argv list without a shell, bounding time and each output stream."""
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout,
+                                    stderr=stderr, start_new_session=(os.name == "posix"))
+        except (OSError, ValueError):
+            raise InputError("run", "cannot start executable") from None
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                if any(os.fstat(handle.fileno()).st_size > MAX_FILE_BYTES for handle in (stdout, stderr)):
+                    raise InputError("run", f"output stream exceeds {MAX_FILE_BYTES} bytes")
+                if proc.poll() is not None:
+                    break
+                if time.monotonic() >= deadline:
+                    raise InputError("run", "command timed out")
+                time.sleep(0.01)
+        finally:
+            # Also stop descendants that inherited the capture handles on POSIX.
+            if os.name == "posix":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        streams = []
+        for handle in (stdout, stderr):
+            handle.seek(0)
+            raw = handle.read(MAX_FILE_BYTES + 1)
+            if len(raw) > MAX_FILE_BYTES:
+                raise InputError("run", f"output stream exceeds {MAX_FILE_BYTES} bytes")
+            try:
+                streams.append(raw.decode("utf-8"))
+            except UnicodeError:
+                raise InputError("run", "command output must be UTF-8") from None
+        return {"stdout": streams[0], "stderr": streams[1], "returncode": proc.returncode}
+
+
 class JSONArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         raise InputError("arguments", message)
@@ -249,18 +299,28 @@ def main(argv=None):
     parser = JSONArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--capture")
     parser.add_argument("--contract")
+    parser.add_argument("--run", action="store_true")
+    parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--help", action="store_true")
     try:
-        args = parser.parse_args(argv)
+        arguments = list(sys.argv[1:] if argv is None else argv)
+        separator = arguments.index("--") if "--" in arguments else len(arguments)
+        command = arguments[separator + 1:]
+        args = parser.parse_args(arguments[:separator])
         if args.help:
             output = result("help", 0)
-            output["usage"] = "python3 cli_contract_check.py --capture capture.json --contract contract.json"
+            output["usage"] = "python3 cli_contract_check.py --contract contract.json (--capture capture.json | --run [--timeout 10] -- command [args...])"
             output["exit_codes"] = {"0": "contract satisfied", "1": "contract violation", "2": "invalid input"}
         else:
-            if args.capture is None or args.contract is None:
-                raise InputError("arguments", "--capture and --contract are required")
-            capture = read_explicit_json(args.capture, "capture")
+            if args.contract is None or (args.capture is not None) == args.run:
+                raise InputError("arguments", "--contract and exactly one of --capture or --run are required")
+            if not math.isfinite(args.timeout) or args.timeout <= 0:
+                raise InputError("arguments", "--timeout must be a positive finite number")
+            if args.run != bool(command) or (args.run and separator == len(arguments)):
+                raise InputError("arguments", "--run requires -- followed by a command; capture mode takes no command")
             contract = read_explicit_json(args.contract, "contract")
+            validate_contract(contract)
+            capture = run_capture(command, args.timeout) if args.run else read_explicit_json(args.capture, "capture")
             output = check(capture, contract)
     except InputError as exc:
         output = result("invalid_input", 2, errors=[{"source": exc.source, "message": str(exc)}])

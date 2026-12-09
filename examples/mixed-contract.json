@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "success": {
+    "returncodes": [
+      0
+    ],
+    "json_stream": "stdout",
+    "other_stream": "empty",
+    "required": [
+      "/ok",
+      "/data"
+    ]
+  },
+  "failure": {
+    "json_stream": "stderr",
+    "other_stream": "empty",
+    "required": [
+      "/error/code",
+      "/error/message"
+    ],
+    "code_pointer": "/error/code",
+    "code_exit_map": {
+      "INVALID_ARGUMENT": [
+        2
+      ],
+      "NOT_FOUND": [
+        3
+      ]
+    },
+    "json_select": "last_line"
+  }
+}
