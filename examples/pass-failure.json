@@ -1,0 +1,5 @@
+{
+  "stdout": "",
+  "stderr": "{\"error\": {\"code\": \"INVALID_ARGUMENT\", \"message\": \"bad input\"}}",
+  "returncode": 2
+}

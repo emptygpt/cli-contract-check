@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "success": {
+    "returncodes": [0],
+    "json_stream": "stdout",
+    "other_stream": "empty",
+    "required": ["/ok", "/command", "/task/id"]
+  },
+  "failure": {
+    "json_stream": "stdout",
+    "other_stream": "empty",
+    "required": ["/ok", "/command", "/error/code", "/error/message"],
+    "code_pointer": "/error/code",
+    "code_exit_map": {
+      "no_task": [1]
+    }
+  }
+}

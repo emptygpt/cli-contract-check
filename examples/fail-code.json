@@ -1,0 +1,5 @@
+{
+  "stdout": "",
+  "stderr": "{\"error\": {\"code\": \"VALIDATION_ERROR\", \"message\": \"same failure, different code\"}}",
+  "returncode": 2
+}

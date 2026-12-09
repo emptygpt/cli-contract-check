@@ -1,0 +1,5 @@
+{
+  "stdout": "{\n  \"ok\": false,\n  \"command\": \"task\",\n  \"error\": {\n    \"code\": \"no_task\",\n    \"message\": \"台账里找不到「sample-missing」\"\n  }\n}\n",
+  "stderr": "",
+  "returncode": 1
+}

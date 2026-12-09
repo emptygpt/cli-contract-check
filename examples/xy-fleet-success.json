@@ -1,0 +1,5 @@
+{
+  "stdout": "{\n  \"ok\": true,\n  \"command\": \"task\",\n  \"task\": {\n    \"id\": \"sample-task\"\n  }\n}\n",
+  "stderr": "",
+  "returncode": 0
+}
